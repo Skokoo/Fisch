@@ -38,7 +38,7 @@ lc volatile u32 gfxjob_gen    align(64) = 0u;
 lc volatile u32 gfxjob_word   align(64) = 0u;
 lc u64 gfxsnapmask[tilewords] align(64);
 
-/* streams a wide horizontal tile-run to keep write-combining bursts unbroken */
+/* pushes a long horizontal row of tiles so memory writes stay cool and don't get chopped up */
 si void gfxblit_span_vram(u32 x0, u32 y0, u32 w_px, u32 * restrict fb)
 {
       u32 st = gfxw >> 1;
@@ -75,7 +75,7 @@ si void gfxblit_span_vram(u32 x0, u32 y0, u32 w_px, u32 * restrict fb)
       }
 }
 
-/* claims 64-bit tile words via single atomic fetch_add and coalesces adjacent tiles */
+/* grabs 64 b chunks of tiles in one atomic fetch_add and merges neighboring tiles together */
 si void gfxsteal_vram(u32 * restrict fb)
 {
       for (;;)
