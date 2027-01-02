@@ -12,7 +12,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+    along with this program.  If not, see <https://gnu.org>.
 */
 
 #pragma once
@@ -31,7 +31,6 @@ lc s32 pntlastx = -1, pntlasty = -1, pntstartx = -1, pntstarty = -1;
 lc s32 pntsx0 = 0, pntsy0 = 0, pntsx1 = 0, pntsy1 = 0, pntmvx = 0, pntmvy = 0;
 lc s32 pntbx0 = 0, pntby0 = 0, pntbx1 = -1, pntby1 = -1;
 
-/* gpr xor */
 lc u64 pntxor[pntcanvh][pntcanvw >> 1] align(64);
 lc u32 pntclip[pntcanvw * pntcanvh] align(64);
 lc struct pntrun pntruns[pntmaxruns] align(64);
@@ -96,16 +95,6 @@ lc void paintdrawicon(void)
       gfxtext_trans(pnticonx + 8u, pnticony + iconh + 8u, "Paint", termfg);
 }
 
-/*
-   instead of copying biggie thing before dragging, 
-   zero the 64bxor plane in 1 :D
-*/
-si void paintxor_arm(void)
-{
-      repsto64(pntxor, 0ull, pntcanvh * (pntcanvw >> 1));
-      pntbx1 = -1;
-}
-
 si void paintxor_bound(s32 x0, s32 y0, s32 x1, s32 y1, s32 pad)
 {
       if (x0 > x1) { s32 t = x0; x0 = x1; x1 = t; }
@@ -127,11 +116,10 @@ si void paintxor_bound(s32 x0, s32 y0, s32 x1, s32 y1, s32 pad)
 si void paintxor_put(u32 x, u32 y, u32 col)
 {
       u32 old = backbuf[y][x];
-      u32 d   = old ^ col;
       backbuf[y][x] = col;
-      ((u32 *)pntxor[y - pntcanvy])[x - pntcanvx] ^= d;
+      ((u32 *)pntxor[y - pntcanvy])[x - pntcanvx] ^= (old ^ col);
 }
-/* 4x */
+
 si void paintxor_undo(void)
 {
       if (pntbx1 < pntbx0 || pntby1 < pntby0) return;
@@ -162,7 +150,11 @@ si void paintxor_undo(void)
       pntbx1 = -1;
 }
 
-/* nbackground pixels -> dense rle runs n clr src area */
+si void paintxor_arm(void)
+{
+      if (pntbx1 >= pntbx0) paintxor_undo();
+}
+
 si void paintcompile_clip(s32 x0, s32 y0, s32 w, s32 h)
 {
       u32 off = 0u;
@@ -181,13 +173,15 @@ si void paintcompile_clip(s32 x0, s32 y0, s32 w, s32 h)
                   if (pntnruns < pntmaxruns)
                   {
                         pntruns[pntnruns++] = (struct pntrun){ (u16)r, (u16)s, (u16)len, 0u, off };
-                        for (u32 k = 0u; k < len; k++) pntclip[off++] = row[s + (s32)k];
+                        if (len >= 2u) repmov64(&pntclip[off], &row[s], len >> 1);
+                        if (len & 1u) pntclip[off + len - 1u] = row[s + (s32)len - 1];
+                        off += len;
                   }
             }
             gfxspan64(row, pntbg2, (u32)w);
       }
       gfxdirtyrect((u32)x0, (u32)y0, (u32)w, (u32)h);
-      paintxor_arm();
+      pntbx1 = -1;
 }
 
 si void paintblit_rle(s32 nx0, s32 ny0, s32 w, s32 h, int logged)
@@ -243,7 +237,6 @@ si void paintmarquee(s32 x0, s32 y0, s32 x1, s32 y1)
       gfxdirtyrect((u32)x0, (u32)y0, (u32)(x1 - x0 + 1), (u32)(y1 - y0 + 1));
 }
 
-/* 64b 2pixel scanline flood fill */
 si void paintflood(s32 sx, s32 sy, u32 fillcol)
 {
       u32 x = (u32)(sx - (s32)pntcanvx), y = (u32)(sy - (s32)pntcanvy);
@@ -342,7 +335,6 @@ si void paintdrawsidebar(void)
       paintdrawbtn(pntsidex + 60u, ty0 + 34u, 42u, 28u, 9u, 0u, 0xF8FAFCU);
 }
 
-/* 2 mode here */
 si void paintdot_ex(s32 cx, s32 cy, u32 col, u64 c2, s32 r, int logged)
 {
       s32 x0 = cx - r, y0 = cy - r, x1 = cx + r, y1 = cy + r;
@@ -439,6 +431,7 @@ lc void paintshow(void)
       if (termopen) termopen = 0u;
       pntopen = 1u; pntdrawing = pntsel = pntmoving = 0u; pntnruns = 0u; pntbx1 = -1;
       pntlastx = pntlasty = pntstartx = pntstarty = -1;
+      repsto64(pntxor, 0ull, pntcanvh * (pntcanvw >> 1));
       cursor_hide_nofence();
       base();
       lastsec = 0xFFu;
@@ -446,12 +439,13 @@ lc void paintshow(void)
       nextrtctsc = 0ull;
 
       u32 mx = pntx + (pntw >> 1), my = pnty + (pnth >> 1);
-      for (u32 s = 1u; s <= 4u; s++)
+      for (u32 s = 1u; s <= 10u; s++)
       {
-            u32 cw = 180u + (((pntw - 180u) * s) >> 2), ch = 120u + (((pnth - 120u) * s) >> 2);
+            u32 cw = 180u + (((pntw - 180u) * s * 205u) >> 11);
+            u32 ch = 120u + (((pnth - 120u) * s * 205u) >> 11);
             frame(mx - (cw >> 1), my - (ch >> 1), cw, ch, 195u);
             gfxflush();
-            u64 end = rdtsc64() + animdelay;
+            u64 end = rdtsc64() + (animdelay * 2ULL);
             while (rdtsc64() < end) cpupause();
       }
 
@@ -470,7 +464,15 @@ lc void paintclose(void)
 {
       if (!pntopen) return;
       pntopen = pntdrawing = pntsel = pntmoving = 0u; pntnruns = 0u;
-      termdesktop();
+      cursor_hide_nofence();
+      u32 x0 = pntx & ~1u, qw = ((pntw + 1u) & ~1u) >> 1;
+      for (u32 r = pnty; r < pnty + pnth; r++)
+            repmov64(&backbuf[r][x0], &basebuf[r][x0], qw);
+      gfxdirtyrect(x0, pnty, qw << 1, pnth);
+      termdrawicon();
+      paintdrawicon();
+      gfxflush();
+      gfxcursorshow();
 }
 
 lc int paintmouse(int mx, int my, u8 btn, u8 clk)
@@ -628,4 +630,3 @@ lc int paintmouse(int mx, int my, u8 btn, u8 clk)
       }
       return 0;
 }
-
