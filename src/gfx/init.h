@@ -12,12 +12,20 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <https://gnu.org>.
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 #pragma once
 
 /* it so much FUN watching this OS growing */
+
+/* 
+   and hey, if you want to boost the gfx, 
+   i suggest focusing on init.h, 
+   optimizing things here will yield 
+   a really significant jump in performance 
+   lolll 
+*/
 
 #include "draw.h"
 #include "cursor.h"
@@ -27,45 +35,80 @@
 lc volatile u32 gfxjob_active align(64) = 0u;
 lc volatile u32 gfxjob_done   align(64) = 0u;
 lc volatile u32 gfxjob_gen    align(64) = 0u;
+lc volatile u32 gfxjob_word   align(64) = 0u;
 lc u64 gfxsnapmask[tilewords] align(64);
 
-/* no temp streaming 32x32 tile blit with 2row hw prefetch */
-si void gfxblit_tile_vram(u32 tid, u32 * restrict fb)
+/* streams a wide horizontal tile-run to keep write-combining bursts unbroken */
+si void gfxblit_span_vram(u32 x0, u32 y0, u32 w_px, u32 * restrict fb)
 {
-      u32 tx = (tid & (tilecols - 1u)) << tileshift;
-      u32 ty = (tid >> tileshift)      << tileshift;
       u32 st = gfxw >> 1;
+      u32 qwords = w_px >> 1;
 
-      const u64 *s = (const u64 *)&backbuf[ty][tx];
-      u64 *d       = (u64 *)&fb[ty * gfxw + tx];
+      const u64 *s = (const u64 *)&backbuf[y0][x0];
+      u64 *d       = (u64 *)&fb[y0 * gfxw + x0];
 
       for (u32 r = 0u; r < tilesize; r++, s += st, d += st)
       {
             __builtin_prefetch(s + (st << 1), 0, 0);
-            asmv("movntiq %[a],0(%[d]);  movntiq %[b],8(%[d]);  movntiq %[c],16(%[d]); movntiq %[e],24(%[d]);"
-                 "movntiq %[f],32(%[d]); movntiq %[g],40(%[d]); movntiq %[h],48(%[d]); movntiq %[k],56(%[d]);"
-                 :: [d]"r"(d), [a]"r"(s[0]), [b]"r"(s[1]), [c]"r"(s[2]), [e]"r"(s[3]),
-                    [f]"r"(s[4]), [g]"r"(s[5]), [h]"r"(s[6]), [k]"r"(s[7]) : "memory");
+            __builtin_prefetch(s + (st * 3u), 0, 0);
 
-            asmv("movntiq %[a],64(%[d]); movntiq %[b],72(%[d]); movntiq %[c],80(%[d]); movntiq %[e],88(%[d]);"
-                 "movntiq %[f],96(%[d]); movntiq %[g],104(%[d]);movntiq %[h],112(%[d]);movntiq %[k],120(%[d]);"
-                 :: [d]"r"(d), [a]"r"(s[8]), [b]"r"(s[9]), [c]"r"(s[10]),[e]"r"(s[11]),
-                    [f]"r"(s[12]),[g]"r"(s[13]),[h]"r"(s[14]),[k]"r"(s[15]) : "memory");
+            const u64 *sr = s;
+            u64 *dr       = d;
+            u32 q         = qwords;
+
+            while (q >= 16u)
+            {
+                  asmv("movntiq %[a],0(%[d]);  movntiq %[b],8(%[d]);  movntiq %[c],16(%[d]); movntiq %[e],24(%[d]);"
+                       "movntiq %[f],32(%[d]); movntiq %[g],40(%[d]); movntiq %[h],48(%[d]); movntiq %[k],56(%[d]);"
+                       :: [d]"r"(dr), [a]"r"(sr[0]), [b]"r"(sr[1]), [c]"r"(sr[2]), [e]"r"(sr[3]),
+                          [f]"r"(sr[4]), [g]"r"(sr[5]), [h]"r"(sr[6]), [k]"r"(sr[7]) : "memory");
+
+                  asmv("movntiq %[a],64(%[d]); movntiq %[b],72(%[d]); movntiq %[c],80(%[d]); movntiq %[e],88(%[d]);"
+                       "movntiq %[f],96(%[d]); movntiq %[g],104(%[d]);movntiq %[h],112(%[d]);movntiq %[k],120(%[d]);"
+                       :: [d]"r"(dr), [a]"r"(sr[8]), [b]"r"(sr[9]), [c]"r"(sr[10]),[e]"r"(sr[11]),
+                          [f]"r"(sr[12]),[g]"r"(sr[13]),[h]"r"(sr[14]),[k]"r"(sr[15]) : "memory");
+
+                  sr += 16u;
+                  dr += 16u;
+                  q  -= 16u;
+            }
       }
 }
 
-/* read the name */
+/* claims 64-bit tile words via single atomic fetch_add and coalesces adjacent tiles */
 si void gfxsteal_vram(u32 * restrict fb)
 {
-      for (u32 w = 0u; w < tilewords; w++)
+      for (;;)
       {
-            u64 bits = axchg(&gfxsnapmask[w], 0ull, ACQUIRE);
+            u32 w = aadd(&gfxjob_word, 1u, RELAXED);
+            if (w >= tilewords) break;
+
+            u64 bits = gfxsnapmask[w];
+            u32 cur_y = ~0u, rx0 = 0u, rx1 = 0u;
+
             while (bits)
             {
                   u32 bit = (u32)__builtin_ctzll(bits);
                   bits &= bits - 1ull;
-                  gfxblit_tile_vram((w << 6) + bit, fb);
+                  u32 tid = (w << 6) + bit;
+                  u32 tx  = (tid & (tilecols - 1u)) << tileshift;
+                  u32 ty  = (tid >> tileshift)      << tileshift;
+
+                  if (ty == cur_y && tx == rx1)
+                  {
+                        rx1 += tilesize;
+                  }
+                  else
+                  {
+                        if (cur_y != ~0u)
+                              gfxblit_span_vram(rx0, cur_y, rx1 - rx0, fb);
+                        cur_y = ty;
+                        rx0   = tx;
+                        rx1   = tx + tilesize;
+                  }
             }
+            if (cur_y != ~0u)
+                  gfxblit_span_vram(rx0, cur_y, rx1 - rx0, fb);
       }
       asmv("sfence" ::: "memory");
 }
@@ -90,7 +133,9 @@ lc void gfxflush(void)
 {
       if (likely(gpucfg != 0))
       {
-            u32 minx = gfxw, miny = gfxh, maxx = 0u, maxy = 0u;
+            u32 cur_y0 = ~0u, cur_y1 = 0u, rx0 = 0u, rx1 = 0u;
+            u32 row_y = ~0u, row_x0 = 0u, row_x1 = 0u;
+
             for (u32 w = 0u; w < tilewords; w++)
             {
                   u64 bits = axchg(&dirtymask[w], 0ull, ACQUIRE);
@@ -101,30 +146,76 @@ lc void gfxflush(void)
                         u32 tid = (w << 6) + bit;
                         u32 tx  = (tid & (tilecols - 1u)) << tileshift;
                         u32 ty  = (tid >> tileshift)      << tileshift;
-                        if (tx < minx) minx = tx;
-                        if (ty < miny) miny = ty;
-                        if (tx + tilesize > maxx) maxx = tx + tilesize;
-                        if (ty + tilesize > maxy) maxy = ty + tilesize;
+
+                        if (ty == row_y && tx == row_x1)
+                        {
+                              row_x1 += tilesize;
+                        }
+                        else
+                        {
+                              if (row_y != ~0u)
+                              {
+                                    if (cur_y0 != ~0u && row_y == cur_y1 && row_x0 == rx0 && row_x1 == rx1)
+                                    {
+                                          cur_y1 += tilesize;
+                                    }
+                                    else
+                                    {
+                                          if (cur_y0 != ~0u)
+                                                gpuflush_queue(rx0, cur_y0, rx1 - rx0, cur_y1 - cur_y0);
+                                          cur_y0 = row_y;
+                                          cur_y1 = row_y + tilesize;
+                                          rx0    = row_x0;
+                                          rx1    = row_x1;
+                                    }
+                              }
+                              row_y  = ty;
+                              row_x0 = tx;
+                              row_x1 = tx + tilesize;
+                        }
                   }
             }
-            if (maxx > minx && maxy > miny)
-                  gpuflushrect(minx, miny, maxx - minx, maxy - miny);
+
+            if (row_y != ~0u)
+            {
+                  if (cur_y0 != ~0u && row_y == cur_y1 && row_x0 == rx0 && row_x1 == rx1)
+                  {
+                        cur_y1 += tilesize;
+                  }
+                  else
+                  {
+                        if (cur_y0 != ~0u)
+                              gpuflush_queue(rx0, cur_y0, rx1 - rx0, cur_y1 - cur_y0);
+                        cur_y0 = row_y;
+                        cur_y1 = row_y + tilesize;
+                        rx0    = row_x0;
+                        rx1    = row_x1;
+                  }
+            }
+
+            if (cur_y0 != ~0u)
+            {
+                  gpuflush_queue(rx0, cur_y0, rx1 - rx0, cur_y1 - cur_y0);
+                  gpuflush_kick();
+            }
             return;
       }
 
       u32 * restrict fb = vram;
       if (unlikely(!fb)) return;
 
-      u32 any = 0u;
+      u32 dirty_tiles = 0u;
       for (u32 w = 0u; w < tilewords; w++)
       {
             u64 bits = axchg(&dirtymask[w], 0ull, ACQUIRE);
             gfxsnapmask[w] = bits;
-            if (bits) any = 1u;
+            dirty_tiles += (u32)__builtin_popcountll(bits);
       }
-      if (unlikely(!any)) return;
+      if (unlikely(!dirty_tiles)) return;
 
-      u32 workers = (cpucount > 1u && gfxjob_active) ? (cpucount - 1u) : 0u;
+      astore(&gfxjob_word, 0u, RELAXED);
+
+      u32 workers = (cpucount > 1u && gfxjob_active && dirty_tiles > 6u) ? (cpucount - 1u) : 0u;
       if (workers)
       {
             astore(&gfxjob_done, 0u, RELAXED);
