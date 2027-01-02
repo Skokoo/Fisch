@@ -365,6 +365,16 @@ enum { maxq = 16u };
 #define scs        0x1Fu
 #define animdelay  9000000ULL
 
+
+#define pwrbtnx    (gfxw - 48u)
+#define pwrbtny    (tbary + 6u)
+#define pwrbtnw    34u
+#define pwrbtnw2   108u
+#define pwrbtnh    30u
+#define pwrmenux   (gfxw - pwrbtnw2 - 14u)
+#define pwrmenuy   (tbary - 62u)
+#define pwrmenuh   56u
+
 // cmd
 #define say     0x00796173u
 #define clea    0x61656C63u
