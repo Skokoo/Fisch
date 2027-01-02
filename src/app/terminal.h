@@ -25,7 +25,6 @@
 
 lc const u64 *tnext[termrows][termcols] align(64);
 lc const u64 *tcurr[termrows][termcols] align(64);
-// prebake /* comment // */
 lc u64        gatlas[4][128][8][4] align(64);
 lc char       cmdline[termcols] align(64);
 lc char       linebuf[termcols] align(64);
@@ -119,8 +118,7 @@ si void tboot(void)
                   u32 bits = (u32)(u8)(g >> (r << 3));
                   for (u32 q = 0u; q < 4u; q++)
                   {
-                        u64 m = mask2px(bits, q);
-                        u64 b = bg2 & ~m;
+                        u64 m = mask2px(bits, q), b = bg2 & ~m;
                         gatlas[0][c][r][q] = b | (pal[0] & m);
                         gatlas[1][c][r][q] = b | (pal[1] & m);
                         gatlas[2][c][r][q] = b | (pal[2] & m);
@@ -138,8 +136,7 @@ si u32 rphys(u32 vr)
 
 si void blit(u32 c, u32 vr, const u64 * restrict g, int dir)
 {
-      u32 px = termgx + (c << 3);
-      u32 py = termgy + (vr * termrowh);
+      u32 px = termgx + (c << 3), py = termgy + (vr * termrowh);
       u32 * restrict bp = &backbuf[py][px];
 
       if (dir && likely(vram != 0))
@@ -153,15 +150,27 @@ si void blit(u32 c, u32 vr, const u64 * restrict g, int dir)
                   asmv("movntiq %[a],0(%[v]); movntiq %[b],8(%[v]); movntiq %[d],16(%[v]); movntiq %[e],24(%[v]);"
                        :: [v]"r"(vp), [a]"r"(a), [b]"r"(b), [d]"r"(d), [e]"r"(e) : "memory");
             }
+            return;
       }
-      else
+
+      for (u32 r = 0u; r < 8u; r++, bp += gfxw, g += 4)
       {
-            for (u32 r = 0u; r < 8u; r++, bp += gfxw, g += 4)
-            {
-                  u64 *b64 = (u64 *)bp;
-                  b64[0] = g[0]; b64[1] = g[1]; b64[2] = g[2]; b64[3] = g[3];
-            }
+            u64 *b64 = (u64 *)bp;
+            b64[0] = g[0]; b64[1] = g[1]; b64[2] = g[2]; b64[3] = g[3];
       }
+      if (dir && likely(gpucfg != 0)) gpuflushrect(px, py, 8u, 8u);
+}
+
+/* 2 cells -> 1 16x8 flush */
+si void putpair_dir(u32 c, const u64 *g0, const u64 *g1)
+{
+      u32 pr = rphys(trow);
+      tnext[pr][c]      = tcurr[trow][c]      = g0;
+      tnext[pr][c + 1u] = tcurr[trow][c + 1u] = g1;
+      blit(c, trow, g0, (gpucfg == 0));
+      blit(c + 1u, trow, g1, (gpucfg == 0));
+      if (likely(gpucfg != 0))
+            gpuflushrect(termgx + (c << 3), termgy + (trow * termrowh), 16u, 8u);
 }
 
 si void commit(u32 vr, int dir)
@@ -175,14 +184,6 @@ si void commit(u32 vr, int dir)
             if (unlikely(g != cr[c])) { cr[c] = g; blit(c, vr, g, dir); chg = 1u; }
       }
       if (!dir && chg) rdirty |= (1u << vr);
-}
-
-/* updates only 1 cell in tnext + tcurr + vram */
-si void putcell_dir(u32 c, const u64 *g)
-{
-      u32 pr = rphys(trow);
-      tnext[pr][c] = tcurr[trow][c] = g;
-      blit(c, trow, g, 1);
 }
 
 si void wipe(u32 pr)
@@ -487,12 +488,13 @@ lc void termshow(void)
       nextrtctsc = 0ull;
 
       u32 mx = termx + (termw >> 1), my = termy + (termh >> 1);
-      for (u32 s = 1u; s <= 4u; s++)
+      for (u32 s = 1u; s <= 10u; s++)
       {
-            u32 cw = 180u + (((termw - 180u) * s) >> 2), ch = 120u + (((termh - 120u) * s) >> 2);
+            u32 cw = 180u + (((termw - 180u) * s * 205u) >> 11);
+            u32 ch = 120u + (((termh - 120u) * s * 205u) >> 11);
             frame(mx - (cw >> 1), my - (ch >> 1), cw, ch, 195u);
             gfxflush();
-            u64 end = rdtsc64() + animdelay;
+            u64 end = rdtsc64() + (animdelay * 2ULL);
             while (rdtsc64() < end) cpupause();
       }
 
@@ -521,7 +523,15 @@ lc void termclose(void)
       if (!termopen) return;
       termopen = 0u;
       editmode = 0u;
-      termdesktop();
+      cursor_hide_nofence();
+      u32 x0 = termx & ~1u, qw = ((termw + 1u) & ~1u) >> 1;
+      for (u32 r = termy; r < termy + termh; r++)
+            repmov64(&backbuf[r][x0], &basebuf[r][x0], qw);
+      gfxdirtyrect(x0, termy, qw << 1, termh);
+      termdrawicon();
+      paintdrawicon();
+      gfxflush();
+      gfxcursorshow();
 }
 
 lc void termpoll(void)
@@ -624,9 +634,8 @@ lc void termpoll(void)
                   u32 py = termgy + (trow * termrowh);
                   if (!curoff && ((u32)(curx + 16 - (s32)(termgx + ((cmdlen + 1u) << 3))) < 48u) & ((u32)(cury + 16 - (s32)py) < 42u))
                   { cursor_hide_nofence(); curoff = 1; }
-                  putcell_dir(cmdlen + 2u, &gatlas[0][0][0][0]);
                   cmdlen--;
-                  putcell_dir(cmdlen + 2u, &gatlas[1]['_'][0][0]);
+                  putpair_dir(cmdlen + 2u, &gatlas[1]['_'][0][0], &gatlas[0][0][0][0]);
                   vramhit = 1;
             }
             else if ((u8)ch >= 32u && cmdlen + 4u < termcols)
@@ -634,9 +643,9 @@ lc void termpoll(void)
                   u32 py = termgy + (trow * termrowh);
                   if (!curoff && ((u32)(curx + 16 - (s32)(termgx + ((cmdlen + 2u) << 3))) < 48u) & ((u32)(cury + 16 - (s32)py) < 42u))
                   { cursor_hide_nofence(); curoff = 1; }
-                  cmdline[cmdlen] = ch; putcell_dir(cmdlen + 2u, &gatlas[0][(u8)ch & 0x7Fu][0][0]);
+                  cmdline[cmdlen] = ch;
+                  putpair_dir(cmdlen + 2u, &gatlas[0][(u8)ch & 0x7Fu][0][0], &gatlas[1]['_'][0][0]);
                   cmdlen++;
-                  putcell_dir(cmdlen + 2u, &gatlas[1]['_'][0][0]);
                   vramhit = 1;
             }
       }
