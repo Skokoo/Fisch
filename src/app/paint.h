@@ -630,3 +630,4 @@ lc int paintmouse(int mx, int my, u8 btn, u8 clk)
       }
       return 0;
 }
+
