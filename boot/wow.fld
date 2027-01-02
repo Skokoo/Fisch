@@ -1,0 +1,12 @@
+base 0x100000
+entry _start
+
+section entry align 16
+section kernel align 16
+section bss align 16 nobits
+
+map .text.entry to entry
+map .text to kernel
+map .rodata to kernel
+map .data to kernel
+map .bss to bss
