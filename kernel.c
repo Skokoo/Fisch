@@ -24,6 +24,7 @@
 #include "src/app/terminal.h"
 
 /* "i hope you at the time of your life" they said */
+/* me exhausted lol */
 void kernel_main(const mbinfo * restrict mb)
 {
       (void)mb;
