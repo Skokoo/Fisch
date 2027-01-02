@@ -80,15 +80,6 @@ lc const char kmaphi[128] = {
       '*', 0, ' ', 0
 };
 
-#define pwrbtnx    (gfxw - 48u)
-#define pwrbtny    (tbary + 6u)
-#define pwrbtnw    34u
-#define pwrbtnw2   108u
-#define pwrbtnh    30u
-#define pwrmenux   (gfxw - pwrbtnw2 - 14u)
-#define pwrmenuy   (tbary - 62u)
-#define pwrmenuh   56u
-
 lc u32 pwrsave[pwrmenuh][pwrbtnw2] align(64);
 lc u32 pwrmenu[pwrmenuh][pwrbtnw2] align(64);
 lc const u16 pwrglyph[14] = {
@@ -658,4 +649,5 @@ lc void termpoll(void)
 }
 
 #include "paint.h"
+
 
